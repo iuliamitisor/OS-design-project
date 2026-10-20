@@ -14,6 +14,7 @@
 #include "cal_atomic.h"
 #include "cal_assembly.h"
 #include "cal_seh.h"
+#include "smp.h"
 
 #define TID_INCREMENT               4
 
@@ -42,6 +43,9 @@ typedef struct _THREAD_SYSTEM_DATA
 
     _Guarded_by_(ReadyThreadsLock)
     LIST_ENTRY          ReadyThreadsList;
+
+    _Guarded_by_(ReadyThreadsLock)
+    THREAD_PRIORITY     RunningThreadsMinPriority;
 } THREAD_SYSTEM_DATA, *PTHREAD_SYSTEM_DATA;
 
 // DO NOT CHANGE THE NAME OF THIS VARIABLE
@@ -508,7 +512,7 @@ ThreadYield(
     LockAcquire(&m_threadSystemData.ReadyThreadsLock, &dummyState);
     if (pThread != pCpu->ThreadData.IdleThread)
     {
-        InsertTailList(&m_threadSystemData.ReadyThreadsList, &pThread->ReadyList);
+        InsertOrderedList(&m_threadSystemData.ReadyThreadsList, &pThread->ReadyList, ThreadComparePriorityReadyList, NULL);
     }
     if (!bForcedYield)
     {
@@ -563,8 +567,19 @@ ThreadUnblock(
     ASSERT(ThreadStateBlocked == Thread->State);
 
     LockAcquire(&m_threadSystemData.ReadyThreadsLock, &dummyState);
-    InsertTailList(&m_threadSystemData.ReadyThreadsList, &Thread->ReadyList);
+    InsertOrderedList(&m_threadSystemData.ReadyThreadsList, &Thread->ReadyList, ThreadComparePriorityReadyList, NULL);
     Thread->State = ThreadStateReady;
+    THREAD_PRIORITY new_prio = ThreadGetPriority(Thread);
+    THREAD_PRIORITY min_prio = m_threadSystemData.RunningThreadsMinPriority;
+
+    if (new_prio > min_prio)
+    {
+        SMP_DESTINATION dest = { 0 };
+        SmpSendGenericIpiEx(ThreadYieldForIpi, NULL, NULL, NULL, FALSE, SmpIpiSendToAllIncludingSelf, dest);
+    }
+    else {
+        InsertOrderedList(&m_threadSystemData.ReadyThreadsList, &Thread, ThreadComparePriorityReadyList, NULL);
+    }
     LockRelease(&m_threadSystemData.ReadyThreadsLock, dummyState );
     LockRelease(&Thread->BlockLock, oldState);
 }
@@ -1276,4 +1291,22 @@ _ThreadKernelFunction(
 
     ThreadExit(exitStatus);
     NOT_REACHED;
+}
+
+THREAD_PRIORITY
+ThreadComparePriorityReadyList(
+    IN      PLIST_ENTRY             e1,
+    IN      PLIST_ENTRY             e2
+    ) 
+{
+    PTHREAD pTh1 ;
+    pTh1 = CONTAINING_RECORD(e1 , THREAD , ReadyList);
+
+    PTHREAD pTh2 ;
+    pTh2 = CONTAINING_RECORD(e2 , THREAD , ReadyList);
+
+    THREAD_PRIORITY prio1 = ThreadGetPriority(pTh1);
+    THREAD_PRIORITY prio2 = ThreadGetPriority(pTh2);
+
+    return (prio2 - prio1);
 }
