@@ -145,6 +145,33 @@ _ThreadKernelFunction(
 
 static FUNC_ThreadStart     _IdleThread;
 
+static FUNC_IpcProcessEvent     _ThreadYieldForIpi;
+
+static
+STATUS
+_ThreadYieldForIpi(
+    IN_OPT  PVOID       Context
+    )
+{
+    PPCPU pCpu;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    pCpu = GetCurrentPcpu();
+    ASSERT(NULL != pCpu);
+
+    pCpu->ThreadData.YieldOnInterruptReturn = TRUE;
+
+    return STATUS_SUCCESS;
+}
+
+static volatile BOOLEAN m_preemptionEnabled = FALSE;
+
+void ThreadEnablePreemption(void) 
+{ 
+    m_preemptionEnabled = TRUE; 
+}
+
 void
 _No_competing_thread_
 ThreadSystemPreinit(
@@ -569,19 +596,15 @@ ThreadUnblock(
     LockAcquire(&m_threadSystemData.ReadyThreadsLock, &dummyState);
     InsertOrderedList(&m_threadSystemData.ReadyThreadsList, &Thread->ReadyList, ThreadComparePriorityReadyList, NULL);
     Thread->State = ThreadStateReady;
-    THREAD_PRIORITY new_prio = ThreadGetPriority(Thread);
-    THREAD_PRIORITY min_prio = m_threadSystemData.RunningThreadsMinPriority;
+    LockRelease(&m_threadSystemData.ReadyThreadsLock, dummyState);
 
-    if (new_prio > min_prio)
+    LockRelease(&Thread->BlockLock, oldState);
+
+    if (m_preemptionEnabled)
     {
         SMP_DESTINATION dest = { 0 };
-        SmpSendGenericIpiEx(ThreadYieldForIpi, NULL, NULL, NULL, FALSE, SmpIpiSendToAllIncludingSelf, dest);
+        SmpSendGenericIpiEx(_ThreadYieldForIpi, NULL, NULL, NULL, FALSE,SmpIpiSendToAllIncludingSelf, dest);
     }
-    else {
-        InsertOrderedList(&m_threadSystemData.ReadyThreadsList, &Thread, ThreadComparePriorityReadyList, NULL);
-    }
-    LockRelease(&m_threadSystemData.ReadyThreadsLock, dummyState );
-    LockRelease(&Thread->BlockLock, oldState);
 }
 
 void
@@ -1293,11 +1316,12 @@ _ThreadKernelFunction(
     NOT_REACHED;
 }
 
-THREAD_PRIORITY
+INT64
 ThreadComparePriorityReadyList(
     IN      PLIST_ENTRY             e1,
-    IN      PLIST_ENTRY             e2
-    ) 
+    IN      PLIST_ENTRY             e2,
+    IN_OPT  PVOID                   Context
+    )
 {
     PTHREAD pTh1 ;
     pTh1 = CONTAINING_RECORD(e1 , THREAD , ReadyList);
@@ -1308,5 +1332,7 @@ ThreadComparePriorityReadyList(
     THREAD_PRIORITY prio1 = ThreadGetPriority(pTh1);
     THREAD_PRIORITY prio2 = ThreadGetPriority(pTh2);
 
-    return (prio2 - prio1);
+    UNREFERENCED_PARAMETER(Context);
+
+    return ((INT64)prio2 - (INT64)prio1);
 }

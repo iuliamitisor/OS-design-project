@@ -321,6 +321,7 @@ MSVC_WARNING_SUPPRESS(28039)
 
     SmpWakeupAps();
     LOGL("SmpWakeupAps completed\n");
+    ThreadEnablePreemption();
 
     // finish IOMU initialization
     status = IomuInitSystemAfterApWakeup();
